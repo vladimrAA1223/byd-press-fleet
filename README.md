@@ -26,3 +26,11 @@ Settings → Team → name, email, role and a temporary password → **Add perso
 
 `python -m http.server 8765` in this folder, then open `http://localhost:8765/`.
 `?demo` runs on an in-memory copy of `demo-data.json` (not committed).
+
+## Fleet status
+
+Open **Fleet status**, find a car by plate or VIN, and choose **Update status**. Enter expiry dates for CASCO, RCA, ITP and rovinietă, the next tyre change or check, and the fuel percentage. The same form is available from **Cars**. Existing values are prefilled. Save once to update only the fields you changed.
+
+The Reminders panel shows overdue dates, dates due within 30 days and fuel at 25% or lower. Missing entries are marked on the car. Use **Export date reminders** to import upcoming dates into your calendar. The export includes alarms at 30 days, 7 days and the due date when those dates have not passed. Re-export and update your calendar after changing dates.
+
+Before fleet status can save for the shared fleet, apply [the Supabase migration](supabase/migrations/20261123090000_car_fleet_care.sql) once to the existing project as a database administrator. Sign-in and the invited-member list govern access. Bookings continue to work while the migration is pending.

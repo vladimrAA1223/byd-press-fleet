@@ -213,7 +213,8 @@ function makeSupabaseApi() {
   async function all(table, order) {
     const out = [];
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await sb.from(table).select('*').order(order).range(from, from + 999);
+      const query = order.split(',').reduce((q, column) => q.order(column), sb.from(table).select('*'));
+      const { data, error } = await query.range(from, from + 999);
       if (error) throw error;
       out.push(...data);
       if (data.length < 1000) return out;
@@ -244,6 +245,10 @@ function makeSupabaseApi() {
     async saveBooking(b) {
       const row = pick(b, BOOKING_FIELDS);
       ok(b.id ? await sb.from('bookings').update(row).eq('id', b.id) : await sb.from('bookings').insert(row));
+    },
+    async loadFleetCare() { return all('car_fleet_care', 'car_id,kind'); },
+    async saveFleetCare(rows) {
+      ok(await sb.from('car_fleet_care').upsert(rows, { onConflict: 'car_id,kind' }));
     },
     async swapBookings(a, b) { ok(await sb.rpc('swap_booking_cars', { a, b })); },
     async changePlate(car, plate, from, note) { ok(await sb.rpc('change_plate', { p_car: car, p_plate: plate, p_from: from, p_note: note || null })); },
@@ -304,7 +309,7 @@ function makeDemoApi() {
     if (table === 'booking_types') db.bookings.forEach(b => { if (b.purpose === oldKey) b.purpose = newKey; });
     if (table === 'car_categories') db.cars.forEach(c => { if (c.category === oldKey) c.category = newKey; });
     if (table === 'models') db.cars.forEach(c => { if (c.model === oldKey) c.model = newKey; });
-    if (table === 'cars') [db.bookings, db.plates].forEach(t => t.forEach(x => { if (x.car_id === oldKey) x.car_id = newKey; }));
+    if (table === 'cars') [db.bookings, db.plates, db.fleetCare].forEach(t => t.forEach(x => { if (x.car_id === oldKey) x.car_id = newKey; }));
   };
   return {
     async session() { return { user: { email: 'demo@example.com' } }; },
@@ -316,8 +321,16 @@ function makeDemoApi() {
         db = await r.json();
         db.members = [{ email: 'demo@example.com', role: 'admin', name: 'Demo Admin' }];
         db.audit = [];
+        db.fleetCare = [];
       }
       return clone(db);
+    },
+    async loadFleetCare() { return clone(db.fleetCare); },
+    async saveFleetCare(rows) {
+      for (const row of rows) {
+        db.fleetCare = db.fleetCare.filter(old => old.car_id !== row.car_id || old.kind !== row.kind);
+        db.fleetCare.push(clone(row));
+      }
     },
     async saveBooking(b) {
       const row = { ...pick(b, BOOKING_FIELDS) };
@@ -367,7 +380,7 @@ function makeDemoApi() {
       if (oldId && oldId !== c.id) cascade('cars', oldId, c.id);
       log('cars', 'update', old, cur);
     },
-    async deleteCar(id) { if (db.bookings.some(b => b.car_id === id)) throw err('23503', 'fk'); const old = db.cars.find(c => c.id === id); db.cars = db.cars.filter(c => c.id !== id); log('cars', 'delete', old, null); },
+    async deleteCar(id) { if (db.bookings.some(b => b.car_id === id)) throw err('23503', 'fk'); const old = db.cars.find(c => c.id === id); db.cars = db.cars.filter(c => c.id !== id); db.fleetCare = db.fleetCare.filter(row => row.car_id !== id); log('cars', 'delete', old, null); },
     async addMember(m) { const row = { email: m.email, role: m.role, name: m.name || null }; db.members.push(row); log('fleet_members', 'insert', null, row); return { existed: false }; },
     async resetPassword() {},
     async updateMember(email, patch) { const m = db.members.find(x => x.email === email), old = { ...m }; Object.assign(m, patch); log('fleet_members', 'update', old, m); },
@@ -399,7 +412,7 @@ function makeDemoApi() {
   };
 }
 
-const api = DEMO ? makeDemoApi() : makeSupabaseApi();
+const api = DEMO ? makeDemoApi() : window.supabase ? makeSupabaseApi() : null;
 
 async function reload(silent = true) {
   try {
@@ -498,7 +511,7 @@ async function enter(email) {
 }
 let pendingReload = false;
 
-const TABS = [['calendar', 'Calendar'], ['cars', 'Cars'], ['history', 'History'], ['settings', 'Settings']];
+const TABS = [['calendar', 'Calendar'], ['cars', 'Cars'], ['fleet-care', 'Fleet status'], ['history', 'History'], ['settings', 'Settings']];
 
 function renderShell() {
   if (!TABS.some(t => t[0] === S.view)) S.view = 'calendar';
@@ -518,7 +531,7 @@ function renderView() {
   if (!v) return;
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === S.view));
   v.className = S.view === 'calendar' ? 'wide' : '';
-  ({ calendar: renderCalendar, cars: renderCars, history: renderHistory, settings: renderSettings })[S.view]();
+  ({ calendar: renderCalendar, cars: renderCars, 'fleet-care': fleetCare.render, history: renderHistory, settings: renderSettings })[S.view]();
 }
 
 // ------------------------------------------------------------------ CALENDAR (Excel-style Gantt)
@@ -785,7 +798,7 @@ function renderFleetRows() {
   const cars = S.cars.filter(c => (F.category === 'All' || c.category === F.category) && matchCar(c, q));
   $('#fl-count').textContent = plural(cars.length, 'car');
   $('#fl-rows').innerHTML = cars.length ? `<div class="table-wrap"><table>
-    <thead><tr><th>Plate</th><th>Model · colour</th><th class="hide-sm">VIN</th><th>Category / user</th><th class="hide-sm">Description</th><th>Today</th><th class="hide-sm">Next free day</th></tr></thead>
+    <thead><tr><th>Plate</th><th>Model · colour</th><th class="hide-sm">VIN</th><th>Category / user</th><th class="hide-sm">Description</th><th>Today</th><th>Status</th><th class="hide-sm">Next free day</th></tr></thead>
     <tbody>${cars.map(c => {
       const now = currentBooking(c.id, today);
       const nextFree = isBookable(c) ? earliestFree(c.id, today, 1) : null;
@@ -795,6 +808,7 @@ function renderFleetRows() {
         <td>${catBadge(c.category)}${c.holder ? `<div class="car-sub">${esc(c.holder)}</div>` : ''}</td>
         <td class="hide-sm small desc-cell">${esc(c.description || '')}</td>
         <td class="small">${now ? `${esc(now.client)}<div class="car-sub">until ${fmt(now.end_date)}</div>` : isBookable(c) ? '<span class="badge green">Available</span>' : '<span class="muted">–</span>'}</td>
+        <td><button type="button" class="btn sm" data-action="fleet-care-edit" data-id="${esc(c.id)}">Update status</button></td>
         <td class="hide-sm nowrap">${nextFree ? (nextFree === today ? 'today' : fmt(nextFree)) : '<span class="muted">–</span>'}</td></tr>`;
     }).join('')}</tbody></table></div>` : '<div class="empty">No cars match.</div>';
 }
@@ -1696,6 +1710,8 @@ function quickText() {
   return [head, ...res.map(r => `• ${label(r.car)} (${r.car.model}${r.car.colour ? ', ' + r.car.colour : ''}): ${fmt(r.from)} - ${fmt(r.to)}`)].join('\n');
 }
 
+const fleetCare = window.createFleetCare({ api, S, $, esc, label, matchCar, daysBetween, openModal, closeModal, modalHead, toast, friendlyError });
+
 // ------------------------------------------------------------------ actions (event delegation)
 const actions = {
   tab(el) { S.view = el.dataset.tab; store.set('view3', S.view); closeMenu(); renderView(); window.scrollTo(0, 0); },
@@ -1709,8 +1725,11 @@ const actions = {
   },
   'change-password'() { closeMenu(); openPassword(); },
   refresh() { closeMenu(); reload(false).then(() => toast('Up to date')); },
-  async 'sign-out'() { closeMenu(); await api.signOut(); S.me = ''; renderLogin(); },
+  async 'sign-out'() { closeMenu(); await api.signOut(); fleetCare.reset(); closeModal(); closeMenu(); S.me = ''; renderLogin(); },
   'reload-page'() { location.reload(); },
+  'fleet-care-edit'(el) { fleetCare.edit(el.dataset.id); },
+  'fleet-care-refresh'() { fleetCare.render(); },
+  'fleet-care-calendar'() { fleetCare.downloadCalendar(); },
   'quick-reserve'() { openQuickReserve(); },
   'q-reserve'(el) { quickReserve(el.dataset.car, el.dataset.from); },
   'q-copy'() { copyText(quickText()); },
@@ -1815,7 +1834,7 @@ window.addEventListener('focus', debounce(() => { if (S.me && $('#view') && !$('
     $('#app').innerHTML = '<div class="boot">Could not load the app libraries. Check your internet connection and reload.</div>';
     return;
   }
-  api.onSignedOut(() => { if (S.me) { S.me = ''; renderLogin(); } });
+  api.onSignedOut(() => { if (S.me) { fleetCare.reset(); closeModal(); closeMenu(); S.me = ''; renderLogin(); } });
   try {
     const s = await api.session();
     if (s && s.user) await enter(s.user.email); else renderLogin();
