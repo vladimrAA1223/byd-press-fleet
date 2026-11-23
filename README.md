@@ -25,7 +25,7 @@ Settings → Team → name, email, role and a temporary password → **Add perso
 ## Local preview
 
 `python -m http.server 8765` in this folder, then open `http://localhost:8765/`.
-`?demo` runs on an in-memory copy of `demo-data.json` (not committed).
+Open [the public demo](demo.html) for sample cars, bookings and reminders without signing in. Reloading resets changes. The main page opens the private team app.
 
 ## Fleet status
 

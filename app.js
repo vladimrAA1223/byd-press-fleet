@@ -1,8 +1,8 @@
 (() => {
 'use strict';
 
-const CFG = window.FLEET_CONFIG || {};
-const DEMO = new URLSearchParams(location.search).has('demo');
+const DEMO = typeof window.createFleetDemoData === 'function';
+const CFG = DEMO ? { appName: 'BYD Press Fleet Demo' } : window.FLEET_CONFIG || {};
 
 // ------------------------------------------------------------------ constants
 const BOOKING_STATUSES = ['Confirmed', 'Tentative', 'Cancelled'];
@@ -53,9 +53,10 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const nameFromEmail = e => (e || '').split('@')[0].split(/[._-]+/).filter(Boolean).map(p => p[0].toUpperCase() + p.slice(1)).join(' ');
 const opts = (list, sel) => list.map(v => `<option${v === sel ? ' selected' : ''}>${esc(v)}</option>`).join('');
 const fine = () => window.matchMedia('(pointer:fine)').matches;
+const storagePrefix = DEMO ? 'fleet.demo.' : 'fleet.';
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('fleet.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('fleet.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+  get(k, d) { try { const v = localStorage.getItem(storagePrefix + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(storagePrefix + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 // readable text on any category colour
 function inkFor(hex) {
@@ -295,7 +296,7 @@ function makeSupabaseApi() {
   };
 }
 
-// Demo mode: same interface, data kept in memory (used for local testing only)
+// Demo mode: fictional data and changes live only in this page.
 function makeDemoApi() {
   let db = null, seq = 100000;
   const clone = x => JSON.parse(JSON.stringify(x));
@@ -312,16 +313,13 @@ function makeDemoApi() {
     if (table === 'cars') [db.bookings, db.plates, db.fleetCare].forEach(t => t.forEach(x => { if (x.car_id === oldKey) x.car_id = newKey; }));
   };
   return {
-    async session() { return { user: { email: 'demo@example.com' } }; },
     async signIn() {}, async signOut() { location.reload(); }, async changePassword() {}, onSignedOut() {},
     async loadAll() {
       if (!db) {
-        const r = await fetch('demo-data.json');
-        if (!r.ok) throw new Error('demo-data.json not found');
-        db = await r.json();
+        const date = todayISO();
+        db = window.createFleetDemoData(offset => addDays(date, offset));
         db.members = [{ email: 'demo@example.com', role: 'admin', name: 'Demo Admin' }];
         db.audit = [];
-        db.fleetCare = [];
       }
       return clone(db);
     },
@@ -466,6 +464,7 @@ function renderLogin(message = '') {
         <button class="btn primary" type="submit">Sign in</button>
       </form>
       <p class="small muted" style="margin:14px 0 0">Access is by invitation. Ask the fleet admin to add you.</p>
+      <p class="small"><a href="demo.html">Open public demo</a></p>
     </div></div>
   </div></div>`;
   $('#login-form').addEventListener('submit', async e => {
@@ -520,8 +519,9 @@ function renderShell() {
     <div class="brand"><span class="brand-mark">${ICON.car}</span><span class="name">${esc(CFG.appName || 'Fleet')}</span></div>
     <nav class="tabs" role="tablist">${TABS.map(([k, l]) => `<button class="tab" role="tab" data-action="tab" data-tab="${k}">${l}</button>`).join('')}</nav>
     <button class="btn quick-top" data-action="quick-reserve">${ICON.bolt}<span>Quick reserve</span></button>
-    <button class="user-btn" data-action="user-menu" title="${esc(S.me)}">${esc(myName())} ▾</button>
+    <button class="user-btn" data-action="user-menu" title="${DEMO ? 'Demo options' : esc(S.me)}">${DEMO ? 'Demo options' : esc(myName())} ▾</button>
   </header>
+  ${DEMO ? '<p class="demo-notice">Sample fleet. Changes reset when you reload.</p>' : ''}
   <main id="view"></main>`;
   renderView();
 }
@@ -1720,7 +1720,7 @@ const actions = {
     if ($('.menu')) return closeMenu();
     const m = document.createElement('div');
     m.className = 'menu';
-    m.innerHTML = `<div class="menu-who">${esc(myName())}<br>${esc(S.me)}${S.isAdmin ? ' · admin' : ''}</div><button data-action="change-password">Change password</button><button data-action="refresh">Refresh data</button><button data-action="sign-out">Sign out</button>`;
+    m.innerHTML = DEMO ? '<button data-action="reload-page">Reset demo</button>' : `<div class="menu-who">${esc(myName())}<br>${esc(S.me)}${S.isAdmin ? ' · admin' : ''}</div><button data-action="change-password">Change password</button><button data-action="refresh">Refresh data</button><button data-action="sign-out">Sign out</button>`;
     document.body.appendChild(m);
   },
   'change-password'() { closeMenu(); openPassword(); },
@@ -1830,7 +1830,11 @@ window.addEventListener('focus', debounce(() => { if (S.me && $('#view') && !$('
 
 // ------------------------------------------------------------------ boot
 (async function boot() {
-  if (!DEMO && !window.supabase) {
+  if (DEMO) {
+    await enter('demo@example.com');
+    return;
+  }
+  if (!window.supabase) {
     $('#app').innerHTML = '<div class="boot">Could not load the app libraries. Check your internet connection and reload.</div>';
     return;
   }
